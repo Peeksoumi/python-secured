@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>Python sécurisé</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:40rem;margin:auto;padding:1rem}
+input,button{font:inherit;padding:.6rem}
+input[type=password]{width:100%;box-sizing:border-box;margin-bottom:.6rem}
+li:not(.dir){display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;padding:.4rem 0;border-bottom:1px solid #8884;overflow-wrap:anywhere}
+button.nom{flex:1 1 12rem;text-align:left;background:none;border:0;padding:.3rem 0;color:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:.2em}
+.info{flex:1 0 100%;font-size:.85em;opacity:.75}
+textarea{width:100%;box-sizing:border-box;height:60vh;font:12px ui-monospace,monospace;white-space:pre}
+ul{list-style:none;padding:0;margin:0}
+summary{cursor:pointer;padding:.6rem 0;font-weight:600;border-bottom:1px solid #8884;overflow-wrap:anywhere}
+details>ul{padding-left:1rem}
+</style>
+</head>
+<body>
+<h1>🔒 Python sécurisé</h1>
+<form id="f">
+<input type="text" autocomplete="username" value="python" hidden>
+<input id="p" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+<button>Déverrouiller</button>
+</form>
+<p id="s" role="status"></p>
+<ul id="l"></ul>
+<script>
+const $ = id => document.getElementById(id), enc = new TextEncoder();
+let key;
+async function get(name) {
+  const r = await fetch(name, { cache: 'no-cache' });
+  if (!r.ok) throw new Error('Fichier introuvable : ' + name);
+  return r;
+}
+async function open(name) {
+  const b = new Uint8Array(await (await get(name)).arrayBuffer());
+  const gz = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode(name) }, key, b.slice(12));
+  return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).blob();
+}
+function echec() { $('s').textContent = 'Échec : rechargez la page (le contenu a pu être mis à jour).'; }
+async function save(file) {
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await open(file.id));
+    a.download = file.path.split('/').pop();
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } catch { echec(); }
+}
+// Contenu d'un fichier en texte (null si binaire), déchiffré une seule fois.
+async function texte(file) {
+  if (file.texte !== undefined) return file.texte;
+  const bytes = new Uint8Array(await (await open(file.id)).arrayBuffer());
+  if (bytes.includes(0)) return file.texte = null;
+  try { file.texte = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { file.texte = new TextDecoder('windows-1252').decode(bytes); }
+  return file.texte;
+}
+function zone(t) {
+  const a = document.createElement('textarea');
+  a.readOnly = true;
+  a.value = t;
+  return a;
+}
+// Clic sur le nom : affiche ou masque le contenu.
+async function afficher(file, li, nom) {
+  const vue = li.querySelector('textarea');
+  if (vue) { vue.remove(); nom.setAttribute('aria-expanded', 'false'); return; }
+  if (file.occupe) return;
+  file.occupe = true;
+  try {
+    const t = await texte(file);
+    if (t === null) { $('s').textContent = file.path + ' : fichier binaire, à télécharger.'; return; }
+    li.append(zone(t));
+    nom.setAttribute('aria-expanded', 'true');
+  } catch { echec(); }
+  finally { file.occupe = false; }
+}
+// Bouton Copier : copie le contenu dans le presse-papier, sans l'afficher.
+async function copier(file, li, b) {
+  if (file.occupe) return;
+  file.occupe = true;
+  b.disabled = true;
+  const retour = msg => { b.textContent = msg; setTimeout(() => b.textContent = 'Copier', 3000); };
+  try {
+    const t = await texte(file);
+    if (t === null) { $('s').textContent = file.path + ' : fichier binaire, à télécharger.'; return; }
+    try { await navigator.clipboard.writeText(t); retour('Copié ✓'); }
+    catch {
+      let a = li.querySelector('textarea');
+      if (!a) li.append(a = zone(t));
+      a.select();
+      retour('Copie refusée : texte sélectionné');
+    }
+  } catch { echec(); }
+  finally { file.occupe = false; b.disabled = false; }
+}
+function dateFr(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+}
+// Arborescence : dossiers repliables d'abord, puis fichiers.
+function render(files, ul, prefix = '') {
+  const dirs = new Map(), own = [];
+  for (const file of files) {
+    const rest = file.path.slice(prefix.length), i = rest.indexOf('/');
+    if (i < 0) { own.push(file); continue; }
+    const dir = rest.slice(0, i);
+    if (!dirs.has(dir)) dirs.set(dir, []);
+    dirs.get(dir).push(file);
+  }
+  for (const dir of [...dirs.keys()].sort((a, b) => a.localeCompare(b))) {
+    const li = document.createElement('li'), d = document.createElement('details');
+    const sum = document.createElement('summary'), sub = document.createElement('ul');
+    li.className = 'dir';
+    sum.textContent = `📁 ${dir} (${dirs.get(dir).length})`;
+    d.append(sum, sub);
+    li.append(d);
+    ul.append(li);
+    render(dirs.get(dir), sub, prefix + dir + '/');
+  }
+  for (const file of own) {
+    const li = document.createElement('li');
+    const nom = document.createElement('button'), c = document.createElement('button');
+    const b = document.createElement('button'), info = document.createElement('span');
+    nom.className = 'nom';
+    nom.textContent = file.path.slice(prefix.length);
+    nom.title = 'Afficher / masquer le contenu';
+    nom.setAttribute('aria-expanded', 'false');
+    nom.onclick = () => afficher(file, li, nom);
+    c.textContent = 'Copier';
+    c.onclick = () => copier(file, li, c);
+    b.textContent = 'Télécharger';
+    b.onclick = () => save(file);
+    info.className = 'info';
+    info.textContent = [dateFr(file.date), `${Math.ceil(file.size / 1024)} Ko`].filter(Boolean).join(' · ');
+    li.append(nom, c, b, info);
+    ul.append(li);
+  }
+}
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  $('s').textContent = 'Déchiffrement…';
+  try {
+    const m = await (await get('meta.json')).json();
+    const base = await crypto.subtle.importKey('raw', enc.encode($('p').value.trim()), 'PBKDF2', false, ['deriveKey']);
+    key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', hash: 'SHA-256', iterations: m.iterations,
+        salt: Uint8Array.from(atob(m.salt), c => c.charCodeAt(0)) },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const files = JSON.parse(await (await open('manifest.bin')).text());
+    render(files, $('l'));
+    $('p').value = '';
+    $('f').hidden = true;
+    $('s').textContent = files.length + ' fichiers';
+  } catch (err) {
+    $('s').textContent = err.name === 'OperationError' ? 'Mot de passe incorrect.' : 'Erreur : ' + err.message;
+  }
+};
+</script>
+</body>
+</html>
